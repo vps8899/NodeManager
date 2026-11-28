@@ -61,8 +61,7 @@ get_builtin_google_ai_domains_json() {
   "notebooklm.google.com",
   "jules.google.com",
   "deepmind.com",
-  "deepmind.google",
-  "browserleaks.com"
+  "deepmind.google"
 ]
 EOF
 }
@@ -466,9 +465,9 @@ select_best_warp_config() {
     local has_warp_v6=0
     [[ -n "$(jq -r '.v6 // empty' "$WARP_CONF")" ]] && has_warp_v6=1
 
-    # 1. 若非强制换 IP，优先尝试纯净度更高的 prefer_ipv6 (IPv6 优先且兼容纯 IPv4 域名)，再回退 ipv4_only
+    # 1. 若非强制换 IP，优先尝试严格单栈 ipv6_only (彻底禁止串台到送中的 WARP IPv4)，再回退 ipv4_only
     local stacks_to_try=("ipv4_only")
-    [[ $has_warp_v6 -eq 1 ]] && stacks_to_try=("prefer_ipv6" "ipv4_only")
+    [[ $has_warp_v6 -eq 1 ]] && stacks_to_try=("ipv6_only" "ipv4_only")
 
     if [[ $force_rotate -eq 0 ]]; then
         for st in "${stacks_to_try[@]}"; do
@@ -478,9 +477,9 @@ select_best_warp_config() {
             fi
         done
     elif [[ $has_warp_v6 -eq 1 ]]; then
-        # 强制刷新时，先尝试切换当前节点的另一协议栈
-        local alt_stack="prefer_ipv6"
-        [[ "$cur_stack" == "prefer_ipv6" || "$cur_stack" == "ipv6_only" ]] && alt_stack="ipv4_only"
+        # 强制刷新时，先尝试切换当前节点的另一单栈
+        local alt_stack="ipv6_only"
+        [[ "$cur_stack" == "ipv6_only" ]] && alt_stack="ipv4_only"
         print_info "尝试切换 WARP 协议栈 (${cur_ep_ip}:${cur_ep_port} / ${alt_stack})..."
         if apply_and_test_warp_candidate "$cur_ep_ip" "$cur_ep_port" "$alt_stack"; then
             return 0
@@ -491,7 +490,7 @@ select_best_warp_config() {
     local tried=0
     local cand ep_ip ep_port
     local rot_stacks=("ipv4_only")
-    [[ $has_warp_v6 -eq 1 ]] && rot_stacks=("prefer_ipv6" "ipv4_only")
+    [[ $has_warp_v6 -eq 1 ]] && rot_stacks=("ipv6_only" "ipv4_only")
 
     while IFS= read -r cand; do
         [[ -z "$cand" ]] && continue
@@ -527,7 +526,7 @@ select_best_warp_config() {
         sleep 4
 
         local new_stacks=("ipv4_only")
-        [[ -n "$np_v6" ]] && new_stacks=("prefer_ipv6" "ipv4_only")
+        [[ -n "$np_v6" ]] && new_stacks=("ipv6_only" "ipv4_only")
 
         local retry_ep=0
         while IFS= read -r cand; do
@@ -634,7 +633,7 @@ enable_warp() {
                 enabled: true,
                 endpoint_ip: $ep,
                 endpoint_port: $port,
-                stack: (if (.v6 // "") != "" then "prefer_ipv6" else "ipv4_only" end),
+                stack: (if (.v6 // "") != "" then "ipv6_only" else "ipv4_only" end),
                 socks_port: $sport,
                 auto_check: true,
                 last_status: "INIT",
