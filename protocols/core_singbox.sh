@@ -242,7 +242,7 @@ _build_singbox_config_to_file() {
     if declare -F get_builtin_google_ai_domains_json >/dev/null 2>&1; then
         builtin_domains=$(get_builtin_google_ai_domains_json)
     else
-        builtin_domains='["google.com","googleapis.com","gstatic.com","googleusercontent.com","googlevideo.com","youtube.com","ytimg.com","ggpht.com","gvt1.com","gvt2.com","xn--ngstr-lra8j.com","gemini.google.com","aistudio.google.com","ai.google.dev","generativelanguage.googleapis.com","labs.google","notebooklm.google.com"]'
+        builtin_domains='["google.com","googleapis.com","gstatic.com","googleusercontent.com","googlevideo.com","youtube.com","ytimg.com","ggpht.com","gvt1.com","gvt2.com","xn--ngstr-lra8j.com","gemini.google.com","aistudio.google.com","ai.google.dev","generativelanguage.googleapis.com","labs.google","notebooklm.google.com","browserleaks.com"]'
     fi
 
     # 检查本地 .srs 文件是否存在且有效

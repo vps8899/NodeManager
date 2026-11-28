@@ -61,7 +61,8 @@ get_builtin_google_ai_domains_json() {
   "notebooklm.google.com",
   "jules.google.com",
   "deepmind.com",
-  "deepmind.google"
+  "deepmind.google",
+  "browserleaks.com"
 ]
 EOF
 }
@@ -443,11 +444,12 @@ select_best_warp_config() {
     local backup_conf
     backup_conf=$(cat "$WARP_CONF")
 
-    # 1. 若非强制换 IP，先试当前节点与另一协议栈
-    local stacks_to_try=("ipv4_only" "ipv6_only")
-    if [[ "$cur_stack" == "ipv6_only" ]]; then
-        stacks_to_try=("ipv6_only" "ipv4_only")
-    fi
+    local has_warp_v6=0
+    [[ -n "$(jq -r '.v6 // empty' "$WARP_CONF")" ]] && has_warp_v6=1
+
+    # 1. 若非强制换 IP，优先尝试纯净度更高的 ipv6_only，再回退 ipv4_only
+    local stacks_to_try=("ipv4_only")
+    [[ $has_warp_v6 -eq 1 ]] && stacks_to_try=("ipv6_only" "ipv4_only")
 
     if [[ $force_rotate -eq 0 ]]; then
         for st in "${stacks_to_try[@]}"; do
@@ -456,7 +458,7 @@ select_best_warp_config() {
                 return 0
             fi
         done
-    else
+    elif [[ $has_warp_v6 -eq 1 ]]; then
         # 强制刷新时，先尝试切换当前节点的另一协议栈
         local alt_stack="ipv6_only"
         [[ "$cur_stack" == "ipv6_only" ]] && alt_stack="ipv4_only"
@@ -469,6 +471,9 @@ select_best_warp_config() {
     # 2. 轮换 Cloudflare WARP Endpoint (最多试 6 组不同段)
     local tried=0
     local cand ep_ip ep_port
+    local rot_stacks=("ipv4_only")
+    [[ $has_warp_v6 -eq 1 ]] && rot_stacks=("ipv6_only" "ipv4_only")
+
     while IFS= read -r cand; do
         [[ -z "$cand" ]] && continue
         ep_ip="${cand%|*}"
@@ -479,7 +484,7 @@ select_best_warp_config() {
         ((tried++))
         [[ $tried -gt 6 ]] && break
 
-        for st in "ipv4_only" "ipv6_only"; do
+        for st in "${rot_stacks[@]}"; do
             print_info "轮换 WARP 入口测试 [${tried}/6]: ${ep_ip}:${ep_port} (${st})..."
             if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "$st"; then
                 return 0
@@ -502,6 +507,9 @@ select_best_warp_config() {
         update_warp_conf_fields ".private_key = \"$np_priv\" | .public_key = \"$np_pub\" | .peer_public_key = \"$np_peer\" | .v4 = \"$np_v4\" | .v6 = \"$np_v6\" | .reserved = $np_res"
         sleep 4
 
+        local new_stacks=("ipv4_only")
+        [[ -n "$np_v6" ]] && new_stacks=("ipv6_only" "ipv4_only")
+
         local retry_ep=0
         while IFS= read -r cand; do
             [[ -z "$cand" ]] && continue
@@ -509,7 +517,7 @@ select_best_warp_config() {
             [[ $retry_ep -gt 2 ]] && break
             ep_ip="${cand%|*}"
             ep_port="${cand#*|}"
-            for st in "ipv4_only" "ipv6_only"; do
+            for st in "${new_stacks[@]}"; do
                 print_info "使用新凭证测试: ${ep_ip}:${ep_port} (${st})..."
                 if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "$st"; then
                     return 0
@@ -607,7 +615,7 @@ enable_warp() {
                 enabled: true,
                 endpoint_ip: $ep,
                 endpoint_port: $port,
-                stack: "ipv4_only",
+                stack: (if (.v6 // "") != "" then "ipv6_only" else "ipv4_only" end),
                 socks_port: $sport,
                 auto_check: true,
                 last_status: "INIT",
