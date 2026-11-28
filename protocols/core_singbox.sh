@@ -290,6 +290,8 @@ _build_singbox_config_to_file() {
             '[
               { protocol: "dns", outbound: "direct" },
               { inbound: ["warp-test-in"], outbound: "warp" },
+              { network: "udp", port: 443, rule_set: $rtags, outbound: "block" },
+              { network: "udp", port: 443, domain_suffix: $bdoms, outbound: "block" },
               { rule_set: $rtags, outbound: "warp" },
               { domain_suffix: $bdoms, outbound: "warp" }
             ]')
@@ -306,6 +308,7 @@ _build_singbox_config_to_file() {
             '[
               { protocol: "dns", outbound: "direct" },
               { inbound: ["warp-test-in"], outbound: "warp" },
+              { network: "udp", port: 443, domain_suffix: $bdoms, outbound: "block" },
               { domain_suffix: $bdoms, outbound: "warp" }
             ]')
     fi
