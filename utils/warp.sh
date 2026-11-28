@@ -352,12 +352,29 @@ check_warp_health() {
         return 2
     fi
 
-    # 1. 检测 Google 实际判定的国家/地区 (比第三方 IP 库更准确，直接查 Google 返回的 countryCode)
+    # 1. 检测 Google 实际判定的国家/地区 (同时校验 policies.google.com 与 YouTube，防止单一来源滞后误判)
     local ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-    local yt_html google_region
+    local policy_html policy_region="" policy_country_text=""
+    policy_html=$(curl -sL --socks5-hostname "$proxy" -m 10 -A "$ua" -H "Accept-Language: en-US,en;q=0.9" "https://policies.google.com/terms?hl=en" 2>/dev/null)
+    policy_region=$(echo "$policy_html" | grep -oE '"Vcenbf":"[A-Z]{2}"' | head -n 1 | cut -d'"' -f4)
+    policy_country_text=$(echo "$policy_html" | grep -A 3 'data-name="country-version"' | tr '\n' ' ')
+    case "$policy_country_text" in
+        *China*) policy_region="CN" ;;
+        *"Hong Kong"*) policy_region="HK" ;;
+        *Macao*|*Macau*) policy_region="MO" ;;
+        *Russia*) policy_region="RU" ;;
+        *Belarus*) policy_region="BY" ;;
+        *Iran*) policy_region="IR" ;;
+        *"North Korea"*) policy_region="KP" ;;
+        *Syria*) policy_region="SY" ;;
+        *Cuba*) policy_region="CU" ;;
+    esac
+
+    local yt_html yt_region=""
     yt_html=$(curl -sL --socks5-hostname "$proxy" -m 10 -A "$ua" -H "Accept-Language: en-US,en;q=0.9" "https://www.youtube.com/" 2>/dev/null)
-    google_region=$(echo "$yt_html" | grep -oE '"countryCode":"[A-Z]{2}"' | head -n 1 | cut -d'"' -f4)
-    [[ -z "$google_region" ]] && google_region="$cf_loc"
+    yt_region=$(echo "$yt_html" | grep -oE '"countryCode":"[A-Z]{2}"' | head -n 1 | cut -d'"' -f4)
+
+    local google_region="${policy_region:-${yt_region:-$cf_loc}}"
 
     # 检查 google.com 是否出现 sorry 验证码或重定向到 google.cn
     local g_hdr
@@ -391,11 +408,13 @@ check_warp_health() {
     fi
     rm -f "$hdr_file" "$body_file"
 
-    # 判定是否送中或落入受限地区 (CN / HK / MO / RU / BY / IR / KP / SY / CU 或 Gemini 拒绝)
+    # 判定是否送中或落入受限地区 (任一权威来源判为 CN/HK/MO/RU/BY/IR/KP/SY/CU 或 Gemini 拒绝即拦截)
     local is_blocked=0
-    case "$google_region" in
-        CN|HK|MO|RU|BY|IR|KP|SY|CU) is_blocked=1 ;;
-    esac
+    for reg in "$google_region" "$policy_region" "$yt_region"; do
+        case "$reg" in
+            CN|HK|MO|RU|BY|IR|KP|SY|CU) is_blocked=1 ;;
+        esac
+    done
     if [[ $gemini_ok -eq 0 ]]; then
         is_blocked=1
     fi
