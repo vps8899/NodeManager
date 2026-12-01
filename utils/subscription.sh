@@ -63,7 +63,7 @@ get_node_uri() {
         local public_key=$(echo "$node_json" | jq -r '.public_key')
         local short_id=$(echo "$node_json" | jq -r '.short_id')
         
-        uri="vless://${uuid}@${ip}:${port}?security=reality&encryption=none&pbk=${public_key}&fp=ios&type=tcp&flow=xtls-rprx-vision&sni=${server_name}&sid=${short_id}#VLESS-Reality-适合优化线路"
+        uri="vless://${uuid}@${ip}:${port}?security=reality&encryption=none&pbk=${public_key}&fp=ios&type=tcp&flow=xtls-rprx-vision&sni=${server_name}&sid=${short_id}#VLESS-Reality-仅限优化线路"
     
     elif [[ "$type" == "hysteria2" ]]; then
         local password=$(echo "$node_json" | jq -r '.password')
@@ -186,6 +186,9 @@ show_all_nodes() {
     echo ""
     
     local sub_content=""
+    local hy2_nodes=()
+    local reality_nodes=()
+    local other_direct_nodes=()
     local argo_vless_nodes=()
     local argo_vmess_nodes=()
     
@@ -199,14 +202,24 @@ show_all_nodes() {
             else
                 argo_vless_nodes+=("$node")
             fi
-            continue
+        elif [[ "$ntype" == "hysteria2" ]]; then
+            hy2_nodes+=("$node")
+        elif [[ "$ntype" == "vless-reality" ]]; then
+            reality_nodes+=("$node")
+        else
+            other_direct_nodes+=("$node")
         fi
+    done <<< "$nodes"
+    
+    # 直连节点固定输出顺序：Hysteria2 -> VLESS-Reality -> 其他 (TUIC)
+    local ordered_direct_nodes=("${hy2_nodes[@]}" "${reality_nodes[@]}" "${other_direct_nodes[@]}")
+    for node in "${ordered_direct_nodes[@]}"; do
         local uri=$(get_node_uri "$node")
         if [[ -n "$uri" ]]; then
             echo -e "${GREEN}${uri}${PLAIN}"
             sub_content="${sub_content}${uri}\n"
         fi
-    done <<< "$nodes"
+    done
     
     # Argo 按运营商分组排序（电信两个、移动两个、联通两个排在一起）
     local ordered_argo_nodes=("${argo_vless_nodes[@]}" "${argo_vmess_nodes[@]}")
@@ -260,7 +273,7 @@ EOF
     if [[ -z "$ip" ]]; then
         ip=$(get_ipv6)
     fi
-    while read -r node; do
+    for node in "${ordered_direct_nodes[@]}"; do
         local type=$(echo "$node" | jq -r '.type')
         if [[ "$type" == "vless-reality" ]]; then
             local uuid=$(echo "$node" | jq -r '.uuid')
@@ -269,7 +282,7 @@ EOF
             local public_key=$(echo "$node" | jq -r '.public_key')
             local short_id=$(echo "$node" | jq -r '.short_id')
             cat >> "$clash_tmp" <<EOF
-  - name: "VLESS-Reality-适合优化线路-$port"
+  - name: "VLESS-Reality-仅限优化线路-$port"
     type: vless
     server: $ip
     port: $port
@@ -284,7 +297,7 @@ EOF
       public-key: $public_key
       short-id: $short_id
 EOF
-            proxy_names="${proxy_names}\n      - \"VLESS-Reality-适合优化线路-$port\""
+            proxy_names="${proxy_names}\n      - \"VLESS-Reality-仅限优化线路-$port\""
         elif [[ "$type" == "hysteria2" ]]; then
             local password=$(echo "$node" | jq -r '.password')
             local port=$(echo "$node" | jq -r '.port')
@@ -323,7 +336,7 @@ EOF
             fi
             proxy_names="${proxy_names}\n      - \"TUIC-$port\""
         fi
-    done <<< "$nodes"
+    done
     
     # Clash YAML 同步按运营商分组输出 Argo 节点
     if [[ ${#ordered_argo_nodes[@]} -gt 0 ]]; then
