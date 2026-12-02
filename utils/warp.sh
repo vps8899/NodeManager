@@ -61,7 +61,9 @@ get_builtin_google_ai_domains_json() {
   "notebooklm.google.com",
   "jules.google.com",
   "deepmind.com",
-  "deepmind.google"
+  "deepmind.google",
+  "antigravity.google",
+  "antigravity.dev"
 ]
 EOF
 }
@@ -382,7 +384,7 @@ check_warp_health() {
         google_region="CN"
     fi
 
-    # 2. 直接测试 Gemini 地区可用性
+    # 2. 直接测试 Gemini 与 antigravity.google 可用性
     local hdr_file body_file meta_out gemini_code eff_url gemini_ok=1
     hdr_file=$(mktemp)
     body_file=$(mktemp)
@@ -406,6 +408,16 @@ check_warp_health() {
         gemini_ok=0
     fi
     rm -f "$hdr_file" "$body_file"
+
+    local cur_stack_chk
+    cur_stack_chk=$(jq -r '.stack // "ipv4_only"' "$WARP_CONF" 2>/dev/null)
+    if [[ "$cur_stack_chk" != "ipv6_only" ]]; then
+        local ag_code
+        ag_code=$(curl -s -o /dev/null -w "%{http_code}" --socks5-hostname "$proxy" -m 8 -A "$ua" "https://antigravity.google" 2>/dev/null)
+        if [[ "$ag_code" == "000" || "$ag_code" == "403" ]]; then
+            gemini_ok=0
+        fi
+    fi
 
     # 判定是否送中或落入受限地区 (任一权威来源判为 CN/HK/MO/RU/BY/IR/KP/SY/CU 或 Gemini 拒绝即拦截)
     local is_blocked=0
@@ -451,7 +463,42 @@ apply_and_test_warp_candidate() {
     return $rc
 }
 
-# 智能寻找可用且未送中的 WARP 出口 (先切栈 -> 再轮换 Endpoint -> 必要时换号)
+# 对单个 Endpoint 进行双栈联合探测：
+# 返回 0 表示找到支持纯 IPv4 域名(含 antigravity.google)的干净出站 (prefer_ipv6 或 ipv4_only)
+# 返回 10 表示仅 IPv6 干净(该入口 IPv4 送中)，返回 1 表示均不可用
+probe_warp_endpoint() {
+    local ep_ip=$1
+    local ep_port=$2
+    local allow_v6=${3:-1}
+    local v4_ok=0 v6_ok=0
+
+    print_info "检测入口 ${ep_ip}:${ep_port} (IPv4)..."
+    if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "ipv4_only"; then
+        v4_ok=1
+    fi
+
+    if [[ $allow_v6 -eq 1 ]]; then
+        print_info "检测入口 ${ep_ip}:${ep_port} (IPv6)..."
+        if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "ipv6_only"; then
+            v6_ok=1
+        fi
+    fi
+
+    if [[ $v4_ok -eq 1 && $v6_ok -eq 1 ]]; then
+        print_info "IPv4 与 IPv6 均未送中，锁定 prefer_ipv6 (兼顾全栈与 antigravity.google)..."
+        apply_and_test_warp_candidate "$ep_ip" "$ep_port" "prefer_ipv6" >/dev/null 2>&1 || true
+        return 0
+    elif [[ $v4_ok -eq 1 ]]; then
+        print_info "仅 IPv4 未送中，锁定 ipv4_only..."
+        apply_and_test_warp_candidate "$ep_ip" "$ep_port" "ipv4_only" >/dev/null 2>&1 || true
+        return 0
+    elif [[ $v6_ok -eq 1 ]]; then
+        return 10
+    fi
+    return 1
+}
+
+# 智能寻找可用且未送中的 WARP 出口 (优先双栈都干净/v4干净 -> 再兜底纯v6 -> 必要时换号)
 select_best_warp_config() {
     local force_rotate=${1:-0}
     local cur_ep_ip cur_ep_port cur_stack
@@ -465,33 +512,24 @@ select_best_warp_config() {
     local has_warp_v6=0
     [[ -n "$(jq -r '.v6 // empty' "$WARP_CONF")" ]] && has_warp_v6=1
 
-    # 1. 若非强制换 IP，优先尝试严格单栈 ipv6_only (彻底禁止串台到送中的 WARP IPv4)，再回退 ipv4_only
-    local stacks_to_try=("ipv4_only")
-    [[ $has_warp_v6 -eq 1 ]] && stacks_to_try=("ipv6_only" "ipv4_only")
+    local fallback_v6_ep=""
+    local prc=0
 
+    # 1. 若非强制换 IP，先探测当前入口
     if [[ $force_rotate -eq 0 ]]; then
-        for st in "${stacks_to_try[@]}"; do
-            print_info "正在检测 WARP 出口 (${cur_ep_ip}:${cur_ep_port} / ${st})..."
-            if apply_and_test_warp_candidate "$cur_ep_ip" "$cur_ep_port" "$st"; then
-                return 0
-            fi
-        done
-    elif [[ $has_warp_v6 -eq 1 ]]; then
-        # 强制刷新时，先尝试切换当前节点的另一单栈
-        local alt_stack="ipv6_only"
-        [[ "$cur_stack" == "ipv6_only" ]] && alt_stack="ipv4_only"
-        print_info "尝试切换 WARP 协议栈 (${cur_ep_ip}:${cur_ep_port} / ${alt_stack})..."
-        if apply_and_test_warp_candidate "$cur_ep_ip" "$cur_ep_port" "$alt_stack"; then
+        prc=0
+        probe_warp_endpoint "$cur_ep_ip" "$cur_ep_port" "$has_warp_v6" || prc=$?
+        if [[ $prc -eq 0 ]]; then
             return 0
+        elif [[ $prc -eq 10 ]]; then
+            fallback_v6_ep="${cur_ep_ip}|${cur_ep_port}"
+            print_warn "该入口 IPv6 正常但 IPv4 送中，继续寻找双栈均干净的入口..."
         fi
     fi
 
     # 2. 轮换 Cloudflare WARP Endpoint (最多试 6 组不同段)
     local tried=0
     local cand ep_ip ep_port
-    local rot_stacks=("ipv4_only")
-    [[ $has_warp_v6 -eq 1 ]] && rot_stacks=("ipv6_only" "ipv4_only")
-
     while IFS= read -r cand; do
         [[ -z "$cand" ]] && continue
         ep_ip="${cand%|*}"
@@ -502,13 +540,25 @@ select_best_warp_config() {
         ((tried++))
         [[ $tried -gt 6 ]] && break
 
-        for st in "${rot_stacks[@]}"; do
-            print_info "轮换 WARP 入口测试 [${tried}/6]: ${ep_ip}:${ep_port} (${st})..."
-            if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "$st"; then
-                return 0
-            fi
-        done
+        print_info "轮换 WARP 入口测试 [${tried}/6]: ${ep_ip}:${ep_port}..."
+        prc=0
+        probe_warp_endpoint "$ep_ip" "$ep_port" "$has_warp_v6" || prc=$?
+        if [[ $prc -eq 0 ]]; then
+            return 0
+        elif [[ $prc -eq 10 && -z "$fallback_v6_ep" ]]; then
+            fallback_v6_ep="${ep_ip}|${ep_port}"
+        fi
     done < <(get_warp_endpoint_candidates)
+
+    # 若之前仅找到纯 IPv6 可用入口，先兜底使用 (防止被送中 IPv4 污染 Gemini)
+    if [[ -n "$fallback_v6_ep" ]]; then
+        ep_ip="${fallback_v6_ep%|*}"
+        ep_port="${fallback_v6_ep#*|}"
+        print_warn "未找到干净 IPv4 入口，已回退锁定纯 IPv6 干净出口 (${ep_ip}:${ep_port})。"
+        if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "ipv6_only"; then
+            return 0
+        fi
+    fi
 
     # 3. 仍未找到时，重新注册一个新 WARP 账户再试前 2 个入口
     print_info "尝试重新注册 Cloudflare WARP 设备凭证以获取新出口..."
@@ -525,8 +575,9 @@ select_best_warp_config() {
         update_warp_conf_fields ".private_key = \"$np_priv\" | .public_key = \"$np_pub\" | .peer_public_key = \"$np_peer\" | .v4 = \"$np_v4\" | .v6 = \"$np_v6\" | .reserved = $np_res"
         sleep 4
 
-        local new_stacks=("ipv4_only")
-        [[ -n "$np_v6" ]] && new_stacks=("ipv6_only" "ipv4_only")
+        local new_v6_ok=0
+        [[ -n "$np_v6" ]] && new_v6_ok=1
+        local new_fallback_v6=""
 
         local retry_ep=0
         while IFS= read -r cand; do
@@ -535,13 +586,22 @@ select_best_warp_config() {
             [[ $retry_ep -gt 2 ]] && break
             ep_ip="${cand%|*}"
             ep_port="${cand#*|}"
-            for st in "${new_stacks[@]}"; do
-                print_info "使用新凭证测试: ${ep_ip}:${ep_port} (${st})..."
-                if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "$st"; then
-                    return 0
-                fi
-            done
+            prc=0
+            probe_warp_endpoint "$ep_ip" "$ep_port" "$new_v6_ok" || prc=$?
+            if [[ $prc -eq 0 ]]; then
+                return 0
+            elif [[ $prc -eq 10 && -z "$new_fallback_v6" ]]; then
+                new_fallback_v6="${ep_ip}|${ep_port}"
+            fi
         done < <(get_warp_endpoint_candidates)
+
+        if [[ -n "$new_fallback_v6" ]]; then
+            ep_ip="${new_fallback_v6%|*}"
+            ep_port="${new_fallback_v6#*|}"
+            if apply_and_test_warp_candidate "$ep_ip" "$ep_port" "ipv6_only"; then
+                return 0
+            fi
+        fi
     fi
 
     # 若全部尝试失败且隧道本身断了，回滚旧配置避免丢失连通性
