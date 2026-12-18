@@ -172,11 +172,13 @@ _build_singbox_config_to_file() {
         done <<< "$nodes"
     fi
 
-    # 2. 判断宿主机是仅 IPv4 还是双栈，决定 direct 策略
+    # 2. 判断宿主机是仅 IPv4、纯 IPv6 还是双栈，决定 direct 策略
     local direct_strategy="ipv4_only"
     if declare -F detect_vps_stack >/dev/null 2>&1; then
         detect_vps_stack
-        if [[ "$VPS_HAS_V6" == "true" ]]; then
+        if [[ "$VPS_HAS_V4" != "true" && "$VPS_HAS_V6" == "true" ]]; then
+            direct_strategy="ipv6_only"
+        elif [[ "$VPS_HAS_V6" == "true" ]]; then
             direct_strategy="prefer_ipv4"
         fi
     elif [[ -n "$(get_ipv6 2>/dev/null)" ]]; then
@@ -391,6 +393,7 @@ rebuild_config() {
         fi
     fi
 
+    chmod 600 "$temp"
     mv "$temp" "$SB_CONF"
     reload_singbox
 }
