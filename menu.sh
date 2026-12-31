@@ -25,9 +25,26 @@ source "$ROOT_DIR/protocols/p_tuic.sh"
 source "$ROOT_DIR/protocols/p_argo.sh"
 
 add_all_nodes() {
-    export AUTO_INSTALL="true"
     print_separator
     print_info "开始一键自动搭建节点组合 (VLESS+HY2+TUIC+双引擎Argo)..."
+    if is_domain_cert_ready; then
+        print_info "检测到已绑定域名证书: ${CYAN}$(get_bound_domain)${PLAIN}，本次 Hysteria2 / TUIC 将自动使用真实信任证书。"
+    else
+        local init_domain=""
+        read -p "$(echo -e "${YELLOW}可选：绑定域名并自动申请真证书升级 Hy2/TUIC (支持之后在菜单 11 补加，直接回车跳过): ${PLAIN}")" init_domain
+        if [[ -n "$(printf '%s' "$init_domain" | tr -d '[:space:]')" ]]; then
+            if issue_domain_cert "$init_domain"; then
+                local bdom uhost
+                bdom=$(get_bound_domain)
+                uhost=$(determine_udp_use_domain_host "$bdom" "true")
+                set_setting "domain_use_host" "$uhost"
+            else
+                print_warn "域名证书申请未成功，本次将自动使用自签名证书继续搭建（之后可在菜单 11 随时补绑升级）。"
+            fi
+        fi
+    fi
+
+    export AUTO_INSTALL="true"
     add_vless_reality
     add_hysteria2
     add_tuic
@@ -54,12 +71,13 @@ show_menu() {
     echo -e " ${GREEN}8.${PLAIN} 查看 Sing-box 日志"
     echo -e " ${GREEN}9.${PLAIN} 为订阅链接申请 HTTPS 证书 (Let's Encrypt IP 证书)"
     echo -e " ${GREEN}10.${PLAIN} WARP 解锁 Google / Gemini 管理 (防送中 + 自动巡检)"
-    echo -e " ${RED}11.${PLAIN} 卸载 Node Manager"
+    echo -e " ${GREEN}11.${PLAIN} 域名搭建与证书管理 (支持后加域名 / HTTP-01 & CF DNS-01)"
+    echo -e " ${RED}12.${PLAIN} 卸载 Node Manager"
     echo -e " ${GREEN}0.${PLAIN} 退出"
     print_separator
     
     local choice
-    read -p "请输入选项 [0-11]: " choice
+    read -p "请输入选项 [0-12]: " choice
     
     case "$choice" in
         1)
@@ -106,6 +124,9 @@ show_menu() {
             warp_menu
             ;;
         11)
+            domain_menu
+            ;;
+        12)
             if prompt_confirm "确定要完全卸载 Node Manager 及其所有节点数据吗？" "N"; then
                 uninstall_singbox
             fi

@@ -15,7 +15,7 @@ add_tuic() {
         return 1
     fi
     
-    local cert_dir=$(generate_self_signed_cert)
+    prepare_udp_node_tls_context
     
     # 构建 inbound JSON
     local inbound_json=$(cat <<EOF
@@ -35,8 +35,8 @@ add_tuic() {
   "tls": {
     "enabled": true,
     "alpn": ["h3"],
-    "certificate_path": "$cert_dir/cert.pem",
-    "key_path": "$cert_dir/key.pem"
+    "certificate_path": "$UDP_TLS_CERT_FILE",
+    "key_path": "$UDP_TLS_KEY_FILE"
   }
 }
 EOF
@@ -44,6 +44,14 @@ EOF
 
     # 存入 nodes.json
     local node_id=$(generate_uuid)
+    local domain_fields=""
+    if [[ -n "$UDP_TLS_DOMAIN" ]]; then
+        domain_fields=$(cat <<EOF
+  "domain": "$UDP_TLS_DOMAIN",
+  "use_domain_host": $UDP_TLS_USE_DOMAIN_HOST,
+EOF
+)
+    fi
     local node_data=$(cat <<EOF
 {
   "id": "$node_id",
@@ -51,7 +59,8 @@ EOF
   "port": $port,
   "uuid": "$uuid",
   "password": "$password",
-  "cert": "$cert_dir/cert.pem",
+${domain_fields}
+  "cert": "$UDP_TLS_CERT_FILE",
   "inbound": $inbound_json
 }
 EOF
@@ -63,14 +72,18 @@ EOF
     print_ok "TUIC v5 节点添加成功！"
     rebuild_config
     
-    local cert_pin=$(get_self_signed_cert_sha256)
     print_separator
     print_info "节点信息："
     echo -e "端口: ${YELLOW}$port${PLAIN}"
     echo -e "UUID: ${YELLOW}$uuid${PLAIN}"
     echo -e "密码: ${YELLOW}$password${PLAIN}"
-    if [[ -n "$cert_pin" ]]; then
-        echo -e "证书指纹 (SHA-256): ${CYAN}$cert_pin${PLAIN}"
+    if [[ -n "$UDP_TLS_DOMAIN" ]]; then
+        echo -e "域名 / SNI: ${CYAN}$UDP_TLS_DOMAIN${PLAIN} (真实信任证书)"
+    else
+        local cert_pin=$(get_self_signed_cert_sha256)
+        if [[ -n "$cert_pin" ]]; then
+            echo -e "证书指纹 (SHA-256): ${CYAN}$cert_pin${PLAIN}"
+        fi
     fi
     print_separator
 }

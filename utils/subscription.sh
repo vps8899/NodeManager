@@ -45,6 +45,65 @@ build_argo_uri_for_entry() {
     fi
 }
 
+# 解析 Hysteria2 / TUIC 节点的连接地址、SNI 与信任证书状态
+resolve_udp_node_endpoint() {
+    local node_json=$1
+    local default_ip=$2
+    local node_domain node_cert use_dom_host
+
+    node_domain=$(echo "$node_json" | jq -r '.domain // empty')
+    node_cert=$(echo "$node_json" | jq -r '.cert // empty')
+    use_dom_host=$(echo "$node_json" | jq -r 'if .use_domain_host == false then "false" else "true" end')
+
+    local active_domain_cert="${DOMAIN_CERT_DIR:-/etc/node-manager/certs/domain}/cert.pem"
+    if [[ -n "$node_domain" && "$node_cert" == "$active_domain_cert" && -s "$node_cert" ]]; then
+        UDP_EP_TRUSTED=1
+        UDP_EP_SNI="$node_domain"
+        if [[ "$use_dom_host" == "true" ]]; then
+            UDP_EP_HOST="$node_domain"
+        else
+            UDP_EP_HOST="$default_ip"
+        fi
+    else
+        UDP_EP_TRUSTED=0
+        UDP_EP_HOST="$default_ip"
+        UDP_EP_SNI="bing.com"
+    fi
+}
+
+# 解析订阅服务可用的 HTTPS 证书与对外访问地址
+resolve_subscription_tls_endpoint() {
+    local ip
+    ip=$(get_ipv4)
+    if [[ -z "$ip" ]]; then
+        ip=$(get_ipv6)
+    fi
+
+    SUB_PROTO="http"
+    SUB_HOST="$ip"
+    SUB_CERT_ARG=""
+
+    if declare -F is_domain_cert_ready >/dev/null 2>&1 && is_domain_cert_ready; then
+        local bdom
+        bdom=$(get_bound_domain)
+        if [[ -n "$bdom" ]] && domain_resolves_to_local_ip "$bdom"; then
+            SUB_PROTO="https"
+            SUB_HOST="$bdom"
+            SUB_CERT_ARG="$DOMAIN_CERT_DIR/cert.pem $DOMAIN_CERT_DIR/key.pem"
+            return 0
+        fi
+    fi
+
+    local cert_dir="/etc/node-manager/certs/zerossl_ip"
+    if [[ -f "$cert_dir/cert.pem" && -f "$cert_dir/key.pem" ]]; then
+        SUB_PROTO="https"
+        if [[ -f "$cert_dir/domain.txt" ]]; then
+            SUB_HOST=$(cat "$cert_dir/domain.txt")
+        fi
+        SUB_CERT_ARG="$cert_dir/cert.pem $cert_dir/key.pem"
+    fi
+}
+
 get_node_uri() {
     local node_json=$1
     local type=$(echo "$node_json" | jq -r '.type')
@@ -68,25 +127,33 @@ get_node_uri() {
     elif [[ "$type" == "hysteria2" ]]; then
         local password=$(echo "$node_json" | jq -r '.password')
         local port=$(echo "$node_json" | jq -r '.port')
-        local cert_pin=$(get_self_signed_cert_sha256)
-        local pin_arg=""
-        if [[ -n "$cert_pin" ]]; then
-            pin_arg="&pinSHA256=${cert_pin}&pinnedPeerCertSha256=${cert_pin}"
+        resolve_udp_node_endpoint "$node_json" "$ip"
+        if [[ "$UDP_EP_TRUSTED" -eq 1 ]]; then
+            uri="hysteria2://${password}@${UDP_EP_HOST}:${port}/?sni=${UDP_EP_SNI}#Hysteria2"
+        else
+            local cert_pin=$(get_self_signed_cert_sha256)
+            local pin_arg=""
+            if [[ -n "$cert_pin" ]]; then
+                pin_arg="&pinSHA256=${cert_pin}&pinnedPeerCertSha256=${cert_pin}"
+            fi
+            uri="hysteria2://${password}@${UDP_EP_HOST}:${port}/?insecure=1${pin_arg}&sni=${UDP_EP_SNI}#Hysteria2"
         fi
-        
-        uri="hysteria2://${password}@${ip}:${port}/?insecure=1${pin_arg}&sni=bing.com#Hysteria2"
     
     elif [[ "$type" == "tuic" ]]; then
         local uuid=$(echo "$node_json" | jq -r '.uuid')
         local password=$(echo "$node_json" | jq -r '.password')
         local port=$(echo "$node_json" | jq -r '.port')
-        local cert_pin=$(get_self_signed_cert_sha256)
-        local pin_arg=""
-        if [[ -n "$cert_pin" ]]; then
-            pin_arg="&pinSHA256=${cert_pin}&pinnedPeerCertSha256=${cert_pin}"
+        resolve_udp_node_endpoint "$node_json" "$ip"
+        if [[ "$UDP_EP_TRUSTED" -eq 1 ]]; then
+            uri="tuic://${uuid}:${password}@${UDP_EP_HOST}:${port}/?sni=${UDP_EP_SNI}&alpn=h3#TUIC"
+        else
+            local cert_pin=$(get_self_signed_cert_sha256)
+            local pin_arg=""
+            if [[ -n "$cert_pin" ]]; then
+                pin_arg="&pinSHA256=${cert_pin}&pinnedPeerCertSha256=${cert_pin}"
+            fi
+            uri="tuic://${uuid}:${password}@${UDP_EP_HOST}:${port}/?sni=${UDP_EP_SNI}&alpn=h3&allow_insecure=1${pin_arg}#TUIC"
         fi
-        
-        uri="tuic://${uuid}:${password}@${ip}:${port}/?sni=bing.com&alpn=h3&allow_insecure=1${pin_arg}#TUIC"
         
     elif [[ "$type" == "argo" ]]; then
         local uuid=$(echo "$node_json" | jq -r '.uuid')
@@ -136,11 +203,8 @@ EOF
     local sub_file="/etc/node-manager/output/sub.txt"
     local script_file="/usr/local/NodeManager/utils/sub_server.py"
     
-    local cert_dir="/etc/node-manager/certs/zerossl_ip"
-    local cert_arg=""
-    if [[ -f "$cert_dir/cert.pem" && -f "$cert_dir/key.pem" ]]; then
-        cert_arg="$cert_dir/cert.pem $cert_dir/key.pem"
-    fi
+    resolve_subscription_tls_endpoint
+    local cert_arg="$SUB_CERT_ARG"
     
     local service_file="/etc/systemd/system/node-manager-sub.service"
     local desired_unit
@@ -301,38 +365,66 @@ EOF
         elif [[ "$type" == "hysteria2" ]]; then
             local password=$(echo "$node" | jq -r '.password')
             local port=$(echo "$node" | jq -r '.port')
-            local cert_pin=$(get_self_signed_cert_sha256)
-            cat >> "$clash_tmp" <<EOF
+            resolve_udp_node_endpoint "$node" "$ip"
+            if [[ "$UDP_EP_TRUSTED" -eq 1 ]]; then
+                cat >> "$clash_tmp" <<EOF
   - name: "Hysteria2-$port"
     type: hysteria2
-    server: $ip
+    server: $UDP_EP_HOST
     port: $port
     password: $password
-    sni: bing.com
+    sni: $UDP_EP_SNI
+    skip-cert-verify: false
+EOF
+            else
+                local cert_pin=$(get_self_signed_cert_sha256)
+                cat >> "$clash_tmp" <<EOF
+  - name: "Hysteria2-$port"
+    type: hysteria2
+    server: $UDP_EP_HOST
+    port: $port
+    password: $password
+    sni: $UDP_EP_SNI
     skip-cert-verify: true
 EOF
-            if [[ -n "$cert_pin" ]]; then
-                echo "    ca-fingerprint: $cert_pin" >> "$clash_tmp"
+                if [[ -n "$cert_pin" ]]; then
+                    echo "    ca-fingerprint: $cert_pin" >> "$clash_tmp"
+                fi
             fi
             proxy_names="${proxy_names}\n      - \"Hysteria2-$port\""
         elif [[ "$type" == "tuic" ]]; then
             local uuid=$(echo "$node" | jq -r '.uuid')
             local password=$(echo "$node" | jq -r '.password')
             local port=$(echo "$node" | jq -r '.port')
-            local cert_pin=$(get_self_signed_cert_sha256)
-            cat >> "$clash_tmp" <<EOF
+            resolve_udp_node_endpoint "$node" "$ip"
+            if [[ "$UDP_EP_TRUSTED" -eq 1 ]]; then
+                cat >> "$clash_tmp" <<EOF
   - name: "TUIC-$port"
     type: tuic
-    server: $ip
+    server: $UDP_EP_HOST
     port: $port
     uuid: $uuid
     password: $password
-    sni: bing.com
+    sni: $UDP_EP_SNI
+    alpn: [h3]
+    skip-cert-verify: false
+EOF
+            else
+                local cert_pin=$(get_self_signed_cert_sha256)
+                cat >> "$clash_tmp" <<EOF
+  - name: "TUIC-$port"
+    type: tuic
+    server: $UDP_EP_HOST
+    port: $port
+    uuid: $uuid
+    password: $password
+    sni: $UDP_EP_SNI
     alpn: [h3]
     skip-cert-verify: true
 EOF
-            if [[ -n "$cert_pin" ]]; then
-                echo "    ca-fingerprint: $cert_pin" >> "$clash_tmp"
+                if [[ -n "$cert_pin" ]]; then
+                    echo "    ca-fingerprint: $cert_pin" >> "$clash_tmp"
+                fi
             fi
             proxy_names="${proxy_names}\n      - \"TUIC-$port\""
         fi
@@ -434,19 +526,9 @@ EOF
     if [[ -f "$sub_info_file" ]]; then
         local port=$(jq -r '.port' "$sub_info_file")
         local token=$(jq -r '.token' "$sub_info_file")
-        local ip=$(get_ipv4)
-        if [[ -z "$ip" ]]; then
-            ip=$(get_ipv6)
-        fi
-        local protocol="http"
-        local host="$ip"
-        local cert_dir="/etc/node-manager/certs/zerossl_ip"
-        if [[ -f "$cert_dir/cert.pem" && -f "$cert_dir/key.pem" ]]; then
-            protocol="https"
-            if [[ -f "$cert_dir/domain.txt" ]]; then
-                host=$(cat "$cert_dir/domain.txt")
-            fi
-        fi
+        resolve_subscription_tls_endpoint
+        local protocol="$SUB_PROTO"
+        local host="$SUB_HOST"
         local sub_url="${protocol}://${host}:${port}/${token}"
         print_info "【全新功能】专属私密自动订阅链接："
         echo -e "${GREEN}${sub_url}${PLAIN}"

@@ -32,12 +32,22 @@ set_setting() {
     local value=$2
     if [[ -f "$SETTINGS_FILE" ]]; then
         local temp=$(mktemp -p "$(dirname "$SETTINGS_FILE")")
-        # 区分数字/布尔值和字符串
+        # 区分数字/布尔值和字符串，使用 --arg 避免特殊字符破坏 jq
         if [[ "$value" == "true" || "$value" == "false" || "$value" =~ ^[0-9]+$ ]]; then
-            jq ".$key = $value" "$SETTINGS_FILE" > "$temp" || { rm -f "$temp"; return 1; }
+            jq --arg k "$key" --argjson v "$value" '.[$k] = $v' "$SETTINGS_FILE" > "$temp" || { rm -f "$temp"; return 1; }
         else
-            jq ".$key = \"$value\"" "$SETTINGS_FILE" > "$temp" || { rm -f "$temp"; return 1; }
+            jq --arg k "$key" --arg v "$value" '.[$k] = $v' "$SETTINGS_FILE" > "$temp" || { rm -f "$temp"; return 1; }
         fi
+        mv "$temp" "$SETTINGS_FILE"
+    fi
+}
+
+# 删除设置键
+delete_setting() {
+    local key=$1
+    if [[ -f "$SETTINGS_FILE" ]]; then
+        local temp=$(mktemp -p "$(dirname "$SETTINGS_FILE")")
+        jq --arg k "$key" 'del(.[$k])' "$SETTINGS_FILE" > "$temp" || { rm -f "$temp"; return 1; }
         mv "$temp" "$SETTINGS_FILE"
     fi
 }
